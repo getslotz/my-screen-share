@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Devices</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px}
+h1{margin-bottom:4px}
+.sub{color:#666;margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px;margin-top:20px}
+.card{border:1px solid #ddd;border-radius:10px;padding:14px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.on{background:#2ecc71}
+.off{background:#aaa}
+.name{font-weight:bold;font-size:17px;margin:8px 0 2px}
+.meta{color:#777;font-size:13px}
+button{width:100%;margin-top:10px;font-size:15px;padding:9px;border-radius:6px;border:1px solid #ccc;background:#f3f3f3;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+button.go{background:#2563eb;color:#fff;border-color:#2563eb}
+a{color:inherit}
+</style>
+</head>
+<body>
+<h1>My Devices</h1>
+<p class="sub">Open <a href="index.html">index.html</a> on each computer once to add it here.</p>
+<div id="list" class="grid">Loading…</div>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getFirestore, collection, onSnapshot }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyA6Tj0e7FMQ0-jA35v9Ktquzljz_wxCFzs",
+  authDomain: "my-screen-share-84056.firebaseapp.com",
+  projectId: "my-screen-share-84056",
+  appId: "1:32628522615:web:ce11a86f4db1aad3101072"
+};
+const db = getFirestore(initializeApp(firebaseConfig));
+const list = document.getElementById("list");
+const ONLINE_WINDOW = 40000; // ms without a heartbeat before we call a device offline
+
+function render(docs) {
+  if (!docs.length) { list.textContent = "No devices yet."; return; }
+  list.innerHTML = "";
+  docs
+    .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+    .forEach(d => {
+      const online = Date.now() - (d.lastSeen || 0) < ONLINE_WINDOW;
+      const sharing = online && d.code;
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div><span class="dot ${online ? "on" : "off"}"></span>${online ? "Online" : "Offline"}</div>
+        <div class="name">${(d.name || "Unnamed device").replace(/</g, "&lt;")}</div>
+        <div class="meta">Last seen: ${d.lastSeen ? new Date(d.lastSeen).toLocaleString() : "never"}</div>
+        <button class="go" ${sharing ? "" : "disabled"}>${online ? (sharing ? "Connect to Screen" : "Not sharing right now") : "Offline"}</button>`;
+      if (sharing) card.querySelector("button").onclick = () => location.href = "index.html?connect=" + encodeURIComponent(d.code);
+      list.appendChild(card);
+    });
+}
+
+let latest = [];
+onSnapshot(collection(db, "devices"), snap => {
+  latest = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  render(latest);
+});
+// Re-render every few seconds too, so the Online/Offline dot ages even with no new data
+setInterval(() => render(latest), 5000);
+</script>
+</body>
+</html>
