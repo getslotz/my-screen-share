@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Screen Share</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:900px;margin:24px auto;padding:0 16px}
+button,input{font-size:16px;padding:10px 14px;margin:4px 0}
+video{width:100%;background:#111;margin-top:12px}
+#status{font-weight:bold}
+</style>
+</head>
+<body>
+<h1>My Screen Share</h1>
+<p><input id="devname" placeholder="Your device name (e.g. My Laptop)" autocomplete="off"></p>
+<fieldset><legend>Allow control of this computer (optional, Windows)</legend>
+<input id="token" placeholder="Code from helper window" autocomplete="off">
+<button id="allow">Allow control</button> <button id="deny" hidden>Stop control</button>
+<div id="controlState">Control is OFF</div></fieldset>
+<p><button id="share">Share my screen</button> <button id="stop" hidden>Stop</button></p>
+<p><input id="code" placeholder="Enter code" maxlength="8"> <button id="join">View screen</button></p>
+<p id="status">Ready</p>
+<video id="video" tabindex="0" autoplay playsinline muted></video>
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// Paste your own config here (Firebase console > Project settings > Your apps)
+const firebaseConfig = { apiKey: "PASTE", authDomain: "PASTE", projectId: "PASTE", appId: "PASTE" };
+
+const db = getFirestore(initializeApp(firebaseConfig));
+const $ = id => document.getElementById(id);
+const say = t => $("status").textContent = t;
+const ice = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+let pc, stream, room, unsubscribe, channel, helper, canControl = false;
+
+// ---- Persistent device entry, so this computer shows up on dashboard.html ----
+let deviceId = localStorage.getItem("deviceId");
+if (!deviceId) { deviceId = crypto.randomUUID(); localStorage.setItem("deviceId", deviceId); }
+const deviceRef = doc(db, "devices", deviceId);
+$("devname").value = localStorage.getItem("deviceName") || "";
+$("devname").onchange = () => {
+  localStorage.setItem("deviceName", $("devname").value.trim());
+  touchDevice();
+};
+function touchDevice(extra = {}) {
+  setDoc(deviceRef, { name: $("devname").value.trim() || "Unnamed device", lastSeen: Date.now(), ...extra }, { merge: true }).catch(() => {});
+}
+touchDevice();
+setInterval(() => touchDevice(), 15000);
+window.addEventListener("beforeunload", () => { navigator.sendBeacon && touchDevice({ code: null }); });
+
+// ---- Host side: pass viewer input to the local helper ----
+function setControl(on) {
+  $("allow").hidden = on;
+  $("deny").hidden = !on;
+  $("controlState").textContent = on ? "Control is ON: the viewer can use your mouse and keyboard" : "Control is OFF";
+  if (channel?.readyState === "open") channel.send(JSON.stringify({ t: "control", on }));
+}
+
+function stopControl() {
+  const h = helper;
+  helper = null;
+  h?.close();
+  setControl(false);
+}
+
+$("allow").onclick = () => {
+  if (!stream || channel?.readyState !== "open") return say("First share your screen and wait for the viewer to connect");
+  if (stream.getVideoTracks()[0].getSettings().displaySurface !== "monitor") return say("Control works only when you share the Entire screen");
+  const ws = new WebSocket("ws://127.0.0.1:8765");
+  helper = ws;
+  ws.onopen = () => ws.send(JSON.stringify({ token: $("token").value.trim() }));
+  ws.onmessage = e => { if (e.data === "ok") setControl(true); };
+  ws.onclose = () => {
+    if (helper !== ws) return;
+    helper = null;
+    setControl(false);
+    say("Helper is not running or the code is wrong");
+  };
+};
+$("deny").onclick = stopControl;
+
+// ---- Viewer side: send mouse and keyboard over the data channel ----
+function send(msg) {
+  if (canControl && channel?.readyState === "open") channel.send(JSON.stringify(msg));
+}
+
+function point(e) {
+  const v = $("video"), r = v.getBoundingClientRect();
+  if (!v.videoWidth) return null;
+  const scale = Math.min(r.width / v.videoWidth, r.height / v.videoHeight);
+  const w = v.videoWidth * scale, h = v.videoHeight * scale;
+  const x = (e.clientX - r.left - (r.width - w) / 2) / w;
+  const y = (e.clientY - r.top - (r.height - h) / 2) / h;
+  return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
+}
+
+let lastMove = 0;
+function mouse(type, e) {
+  if (!canControl) return;
+  const p = point(e);
+  if (!p) return;
+  e.preventDefault();
+  send({ t: type, ...p, b: e.button });
+}
+$("video").addEventListener("mousemove", e => {
+  if (Date.now() - lastMove > 30) { lastMove = Date.now(); mouse("move", e); }
+});
+$("video").addEventListener("mousedown", e => { $("video").focus(); mouse("down", e); });
+$("video").addEventListener("mouseup", e => mouse("up", e));
+$("video").addEventListener("click", e => { if (canControl) e.preventDefault(); });
+$("video").addEventListener("contextmenu", e => { if (canControl) e.preventDefault(); });
+$("video").addEventListener("wheel", e => {
+  if (!canControl) return;
+  e.preventDefault();
+  send({ t: "wheel", dy: Math.sign(e.deltaY) });
+}, { passive: false });
+for (const type of ["keydown", "keyup"]) {
+  $("video").addEventListener(type, e => {
+    if (!canControl) return;
+    e.preventDefault();
+    send({ t: type, key: e.key });
+  });
+}
+
+function newCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return [...crypto.getRandomValues(new Uint8Array(8))].map(n => chars[n % chars.length]).join("");
+}
+
+// Wait for all network addresses, so each side needs only one database write
+function gathered(p) {
+  return new Promise(resolve => {
+    if (p.iceGatheringState === "complete") return resolve();
+    const done = () => { p.removeEventListener("icegatheringstatechange", check); resolve(); };
+    const check = () => { if (p.iceGatheringState === "complete") done(); };
+    p.addEventListener("icegatheringstatechange", check);
+    setTimeout(done, 4000);
+  });
+}
+
+function watchState() {
+  pc.onconnectionstatechange = () => say("Connection: " + pc.connectionState + (stream ? " | Your screen is being shared. Code: " + room.id : ""));
+}
+
+function busy(on) {
+  $("share").disabled = $("join").disabled = on;
+  $("stop").hidden = !on;
+}
+
+async function stop() {
+  stopControl();
+  canControl = false;
+  channel = null;
+  unsubscribe?.();
+  stream?.getTracks().forEach(t => t.stop());
+  pc?.close();
+  if (stream && room) await deleteDoc(room).catch(() => {});
+  if (stream) touchDevice({ code: null });
+  pc = stream = room = unsubscribe = null;
+  $("video").srcObject = null;
+  $("video").muted = true;
+  $("video").controls = false;
+  busy(false);
+  say("Stopped");
+}
+
+$("share").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+    busy(true);
+    $("video").srcObject = stream;
+    stream.getVideoTracks()[0].onended = stop;
+    pc = new RTCPeerConnection(ice);
+    stream.getTracks().forEach(t => pc.addTrack(t, stream));
+    channel = pc.createDataChannel("control");
+    channel.onmessage = e => { if (helper?.readyState === WebSocket.OPEN) helper.send(e.data); };
+    channel.onclose = stopControl;
+    await pc.setLocalDescription(await pc.createOffer());
+    await gathered(pc);
+    room = doc(db, "rooms", newCode());
+    await setDoc(room, { offer: pc.localDescription.sdp });
+    touchDevice({ code: room.id });
+    watchState();
+    say("Your screen is being shared. Code: " + room.id);
+    unsubscribe = onSnapshot(room, async snap => {
+      const answer = snap.data()?.answer;
+      if (answer && !pc.currentRemoteDescription) await pc.setRemoteDescription({ type: "answer", sdp: answer });
+    });
+  } catch (e) { await stop(); say("Error: " + e.message); }
+};
+
+async function join(idRaw) {
+  try {
+    const id = idRaw.trim().toUpperCase();
+    if (id.length !== 8) return say("Enter the 8 letter code");
+    busy(true);
+    room = doc(db, "rooms", id);
+    const data = (await getDoc(room)).data();
+    if (!data || data.answer) throw new Error("Code not found or already used");
+    pc = new RTCPeerConnection(ice);
+    pc.ontrack = e => {
+      const v = $("video");
+      v.srcObject = e.streams[0];
+      v.muted = false;
+      v.controls = true;
+      v.play().catch(() => say("Press play on the video to start sound"));
+    };
+    pc.ondatachannel = e => {
+      channel = e.channel;
+      channel.onmessage = m => {
+        const d = JSON.parse(m.data);
+        if (d.t !== "control") return;
+        canControl = d.on;
+        $("video").controls = !d.on;
+        say(d.on ? "You can control now. Click on the video first." : "View only");
+      };
+    };
+    watchState();
+    await pc.setRemoteDescription({ type: "offer", sdp: data.offer });
+    await pc.setLocalDescription(await pc.createAnswer());
+    await gathered(pc);
+    await updateDoc(room, { answer: pc.localDescription.sdp });
+    say("Connecting...");
+  } catch (e) { await stop(); say("Error: " + e.message); }
+}
+$("join").onclick = () => join($("code").value);
+$("stop").onclick = stop;
+
+// Arriving from devices.html with ?connect=CODE: fill the code and join right away
+const fromDashboard = new URLSearchParams(location.search).get("connect");
+if (fromDashboard) { $("code").value = fromDashboard; join(fromDashboard); }
+</script>
+</body>
+</html>
