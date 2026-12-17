@@ -27,8 +27,12 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, onSnapshot }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
-// Paste your own config here (Firebase console > Project settings > Your apps)
-const firebaseConfig = { apiKey: "PASTE", authDomain: "PASTE", projectId: "PASTE", appId: "PASTE" };
+const firebaseConfig = {
+  apiKey: "AIzaSyA6Tj0e7FMQ0-jA35v9Ktquzljz_wxCFzs",
+  authDomain: "my-screen-share-84056.firebaseapp.com",
+  projectId: "my-screen-share-84056",
+  appId: "1:32628522615:web:ce11a86f4db1aad3101072"
+};
 
 const db = getFirestore(initializeApp(firebaseConfig));
 const $ = id => document.getElementById(id);
